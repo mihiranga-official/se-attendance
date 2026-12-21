@@ -68,10 +68,29 @@ export class AttendanceService {
   }
 
   /**
-   * Calculates the attended days for standard working days (0, 0.5, 1, or 2):
-   * - Present full day (whether on-time or late arrival): 1 day
+   * Returns all calendar dates (YYYY-MM-DD) from startDate to endDate inclusive.
+   */
+  getDatesBetween(startDate: string, endDate: string): string[] {
+    if (!startDate || !endDate || startDate > endDate) return [];
+    const dates: string[] = [];
+    const cur = new Date(startDate + 'T00:00:00');
+    const end = new Date(endDate + 'T00:00:00');
+    while (cur.getTime() <= end.getTime()) {
+      const y = cur.getFullYear();
+      const m = String(cur.getMonth() + 1).padStart(2, '0');
+      const d = String(cur.getDate()).padStart(2, '0');
+      dates.push(`${y}-${m}-${d}`);
+      cur.setDate(cur.getDate() + 1);
+    }
+    return dates;
+  }
+
+  /**
+   * Calculates the attended days for standard working days:
+   * - Present full day: 1 day
    * - Half day: 0.5 day
-   * - 24-hour shift across 2 days: 2 days (unless Day 1 or Day 2 is Sunday)
+   * - 24-hour / multi-day shift across N days: counts Day 1, all intermediate
+   *   working days, and the final checkout day (if staying until 17:00 weekday / 13:00 Sat)
    * - Saturday Covered: 1 day
    * - Absent / no check-in: 0 days
    */
@@ -87,29 +106,56 @@ export class AttendanceService {
     const isDay1Sunday = day1DayOfWeek === 0;
     const isDay1Holiday = this.holidaySvc.isHoliday(day1Date);
 
-    // Rule 3: Sundays and Admin Public Holidays are excluded from regular working days
-    if (isDay1Sunday || isDay1Holiday) return 0;
-
-    const is24h = !!(record.is24HourShift && record.checkInDate && record.checkOutDate && record.checkInDate !== record.checkOutDate);
+    const is24h = !!(record.checkInDate && record.checkOutDate && record.checkInDate < record.checkOutDate);
 
     if (is24h) {
+      const dates = this.getDatesBetween(record.checkInDate!, record.checkOutDate!);
       let days = 0;
-      if (!isDay1Sunday && !isDay1Holiday) days += 1;
-      if (record.checkOutDate && record.checkOut) {
-        const day2Obj = new Date(record.checkOutDate + 'T00:00:00');
-        const isDay2Sunday = day2Obj.getDay() === 0;
-        const isDay2Holiday = this.holidaySvc.isHoliday(record.checkOutDate);
-        if (!isDay2Sunday && !isDay2Holiday) {
-          const isDay2Sat = day2Obj.getDay() === 6;
-          const threshold = isDay2Sat ? this.toMinutes(SATURDAY_END) : this.toMinutes(WORK_END);
+
+      // Day 1 (check-in date)
+      if (!isDay1Sunday && !isDay1Holiday) {
+        days += 1;
+      }
+
+      // All intermediate days (e.g. Day 2 in a 3-day shift, Day 2..N-1 in any multi-day shift)
+      for (let i = 1; i < dates.length - 1; i++) {
+        const midDate = dates[i];
+        const midDayOfWeek = new Date(midDate + 'T00:00:00').getDay();
+        const isMidSun = midDayOfWeek === 0;
+        const isMidHol = this.holidaySvc.isHoliday(midDate);
+        if (!isMidSun && !isMidHol) {
+          days += 1;
+        }
+      }
+
+      // Final checkout day
+      if (record.checkOutDate && record.checkOut && dates.length > 1) {
+        const lastDate = dates[dates.length - 1];
+        const lastObj = new Date(lastDate + 'T00:00:00');
+        const isLastSunday = lastObj.getDay() === 0;
+        const isLastHoliday = this.holidaySvc.isHoliday(lastDate);
+        if (!isLastSunday && !isLastHoliday) {
+          const isLastSat = lastObj.getDay() === 6;
+          const threshold = isLastSat ? this.toMinutes(SATURDAY_END) : this.toMinutes(WORK_END);
           const outMin = this.toMinutes(record.checkOut);
-          // Rule 4: If user leaves before 5 PM (or 1 PM on Sat) on Day 2, Day 2 full day is lost
+          // If user leaves before 5 PM (or 1 PM on Sat) on final day, ONLY the final day is lost
           if (outMin >= threshold) {
             days += 1;
           }
         }
       }
       return days;
+    }
+
+    // Rule 3: Sundays and Admin Public Holidays are excluded from regular working days
+    if (isDay1Sunday || isDay1Holiday) return 0;
+
+    // Late arrival on Saturday loses the full day & bonus (only working hours counted)
+    if (day1DayOfWeek === 6) {
+      const startMin = record.isPostOvernightShift ? this.toMinutes('09:00') : this.toMinutes(WORK_START);
+      const inMin = this.toMinutes(record.checkIn);
+      if (inMin > startMin) return 0;
+      if (record.checkOut && this.toMinutes(record.checkOut) < this.toMinutes(SATURDAY_END)) return 0;
     }
 
     if (record.actualStatus === 'Half Day' || record.status === 'half-day') {
@@ -123,16 +169,17 @@ export class AttendanceService {
   }
 
   /**
-   * Calculates the exact number of full working days earned for an attendance record (0, 1, or 2):
+   * Calculates the exact number of full working days earned for an attendance record:
    * Business Rules:
    * 1. Must check in on or before 08:00 AM (inMin <= 480). Late arrivals do not count as a day.
    * 2. Regular Weekdays (Mon-Fri): Must check out at or after 17:00 (5:00 PM, outMin >= 1020).
    * 3. Regular Saturdays: Must check out at or after 13:00 (1:00 PM, outMin >= 780).
    * 4. Sundays & Admin Holidays: Excluded from regular working day counts (all hours are OT).
-   * 5. 24-Hour / Overnight Shifts:
-   *    - Day 1: Earns 1 full day IF check-in was on or before 08:00 AM (and not Sunday/Holiday).
-   *    - Day 2: Earns an additional 1 full day ONLY IF check-out on Day 2 is at or after 17:00
-   *      (or 13:00 if Day 2 is Saturday). If left earlier, Day 2 full day is lost!
+   * 5. 24-Hour / Multi-Day Shifts (any span of 2, 3, or more days):
+   *    - First Day: Earns 1 full day IF check-in was on or before 08:00 AM (and not Sunday/Holiday).
+   *    - Intermediate Days: Each non-Sunday/non-Holiday day in between earns 1 full day.
+   *    - Final Day: Earns 1 full day ONLY IF check-out on final day is at or after 17:00
+   *      (or 13:00 if final day is Saturday). If left earlier, ONLY the final day is lost!
    * 6. Strictly NO fractional / half days. Only full days count!
    */
   getFullDaysEarned(record: Partial<AttendanceRecord>): number {
@@ -156,12 +203,18 @@ export class AttendanceService {
     const isDay1Sunday = day1DayOfWeek === 0;
     const isDay1Holiday = this.holidaySvc.isHoliday(day1Date);
 
-    const is24h = !!(record.is24HourShift && record.checkInDate && record.checkOutDate && record.checkInDate !== record.checkOutDate);
+    const is24h = !!(record.checkInDate && record.checkOutDate && record.checkInDate < record.checkOutDate);
 
     if (!is24h) {
-      // Rule 3: Sundays and Admin Public Holidays are excluded from regular working days
-      if (isDay1Sunday || isDay1Holiday) return 0;
+      // Public Holidays are excluded from bonus/full working days
+      if (isDay1Holiday) return 0;
       if (!record.checkOut) return 0;
+
+      // Worked Sundays count toward bonus ONLY if arrived on/before 08:00 and left on/after 17:00
+      if (isDay1Sunday) {
+        return day1OnTime && this.toMinutes(record.checkOut) >= this.toMinutes(WORK_END) ? 1 : 0;
+      }
+
       if (!day1OnTime) return 0; // Late arrival does NOT earn a full day
 
       const outMin = this.toMinutes(record.checkOut);
@@ -173,31 +226,42 @@ export class AttendanceService {
         return outMin >= this.toMinutes(WORK_END) ? 1 : 0;
       }
     } else {
-      // Rule 4: 24-Hour Shift across two calendar days
+      // Rule 4: Multi-Day 24-Hour Shift across any number of calendar days (2, 3, ...)
+      const dates = this.getDatesBetween(record.checkInDate!, record.checkOutDate!);
       let daysEarned = 0;
 
-      // Day 1: Earns 1 full day if Day 1 is regular working day (not Sunday/Holiday) and arrived on time
-      if (!isDay1Sunday && !isDay1Holiday && day1OnTime) {
+      // First day: Earns 1 full day if not a Holiday and arrived on time (<= 08:00)
+      if (!isDay1Holiday && day1OnTime) {
         daysEarned += 1;
       }
 
-      // Day 2:
-      if (record.checkOut && record.checkOutDate) {
-        const outDateObj = new Date(record.checkOutDate + 'T00:00:00');
-        const day2DayOfWeek = outDateObj.getDay();
-        const isDay2Sunday = day2DayOfWeek === 0;
-        const isDay2Holiday = this.holidaySvc.isHoliday(record.checkOutDate);
+      // All intermediate days: each non-Holiday day (including Sunday) earns 1 full day
+      for (let i = 1; i < dates.length - 1; i++) {
+        const midDate = dates[i];
+        const isMidHoliday = this.holidaySvc.isHoliday(midDate);
+        if (!isMidHoliday) {
+          daysEarned += 1;
+        }
+      }
 
-        // Day 2 must not be Sunday or Holiday
-        if (!isDay2Sunday && !isDay2Holiday) {
+      // Final checkout day:
+      if (record.checkOut && record.checkOutDate && dates.length > 1) {
+        const lastDate = dates[dates.length - 1];
+        const outDateObj = new Date(lastDate + 'T00:00:00');
+        const lastDayOfWeek = outDateObj.getDay();
+        const isLastSunday = lastDayOfWeek === 0;
+        const isLastHoliday = this.holidaySvc.isHoliday(lastDate);
+
+        // Final day must not be a Public Holiday
+        if (!isLastHoliday) {
           const outMin = this.toMinutes(record.checkOut);
-          const day2ThresholdMin = day2DayOfWeek === 6 
-            ? this.toMinutes(SATURDAY_END) 
+          const lastThresholdMin = lastDayOfWeek === 6
+            ? this.toMinutes(SATURDAY_END)
             : this.toMinutes(WORK_END);
-          
-          // Rule 4: Day 2 only earns a full working day IF staying until 17:00 (or 13:00 on Sat) or after!
-          // Otherwise Day 2 full day is lost!
-          if (outMin >= day2ThresholdMin) {
+
+          // Final day only earns a full working day IF staying until 17:00 (or 13:00 on Sat) or after!
+          // (Applies to Weekdays, Sundays, and Saturdays)
+          if (outMin >= lastThresholdMin) {
             daysEarned += 1;
           }
         }
@@ -235,13 +299,14 @@ export class AttendanceService {
     } else {
       record.isLate = false;
       record.lateMinutes = 0;
-      record.lostBonus = isSundayOrHoliday; // Sundays & holidays do not earn regular bonus days
+      record.lostBonus = isPublicHoliday; // Holidays do not earn bonus days; worked Sundays do
       record.lostFullDay = false;
       record.isSaturdayViolation = false;
     }
 
-    // 2. 24H Shift Setup
-    if (record.shiftType === '24h') {
+    // 2. 24H / Multi-Day Shift Setup
+    const isMultiDay = !!(checkInDate && checkOutDate && checkInDate < checkOutDate);
+    if (record.shiftType === '24h' || record.is24HourShift || isMultiDay) {
       record.is24HourShift = true;
       record.breakfastEligible = true;
       record.nextDayLunchEligible = true;
@@ -280,77 +345,92 @@ export class AttendanceService {
     if (totalWorked < 0) totalWorked = 0;
 
     if (record.is24HourShift) {
-      if (checkInDate !== checkOutDate) {
-        // Multi-day 24h / overnight shift
-        const day1Obj = new Date(checkInDate + 'T00:00:00');
-        const day2Obj = new Date(checkOutDate + 'T00:00:00');
+      if (checkInDate < checkOutDate) {
+        // Generic multi-day 24h / overnight shift across ANY number of calendar days (2, 3, 4, ...)
+        const dates = this.getDatesBetween(checkInDate, checkOutDate);
+        const firstDate = dates[0];
+        const lastDate = dates[dates.length - 1];
+
+        const day1Obj = new Date(firstDate + 'T00:00:00');
         const isDay1Sat = day1Obj.getDay() === 6;
         const isDay1Sun = day1Obj.getDay() === 0;
-        const isDay1Hol = this.holidaySvc.isHoliday(checkInDate);
-        const isDay2Sat = day2Obj.getDay() === 6;
-        const isDay2Sun = day2Obj.getDay() === 0;
-        const isDay2Hol = this.holidaySvc.isHoliday(checkOutDate);
+        const isDay1Hol = this.holidaySvc.isHoliday(firstDate);
 
-        // Day 1 standard threshold (Mon-Fri: 17:00, Sat: 13:00)
         const day1EndStr = isDay1Sat ? SATURDAY_END : WORK_END;
         const day1EndMin = this.toMinutes(day1EndStr);
         const day1RegularWorkMin = isDay1Sat ? (5 * 60) : (8 * 60);
 
-        // Day 2 standard threshold (Mon-Fri: 17:00, Sat: 13:00)
-        const day2StartMin = this.toMinutes(WORK_START); // 08:00
-        const day2EndStr = isDay2Sat ? SATURDAY_END : WORK_END;
-        const day2EndMin = this.toMinutes(day2EndStr);
-        const day2RegularWorkMin = isDay2Sat ? (5 * 60) : (8 * 60);
-
-        let day1RegularMinutes = 0;
+        let regularMinutesTotal = 0;
         let overnightOtMinutes = 0;
-        let day2RegularMinutes = 0;
-        let day2OtMinutes = 0;
+        let lastDayOtMinutes = 0;
 
-        // Day 1 Regular Hours (Rule 4)
+        // First day regular hours
         if (isDay1Sun || isDay1Hol) {
           overnightOtMinutes += day1RegularWorkMin;
         } else {
-          day1RegularMinutes = day1RegularWorkMin;
+          regularMinutesTotal += day1RegularWorkMin;
         }
 
-        // Overnight Period (from Day 1 end time e.g. 17:00 to Day 2 08:00)
-        // Rule 9: Day 1 evening 21:00–22:00 (9 PM to 10 PM) is NOT OT; Day 2 morning 07:00–08:00 (7 AM to 8 AM) is NOT OT
-        const day1EveningOt = this.calculateEveningOtMinutes(day1EndMin, 24 * 60);
+        // First day evening OT (excludes 21:00–22:00)
+        overnightOtMinutes += this.calculateEveningOtMinutes(day1EndMin, 24 * 60);
 
-        if (outMin <= day2StartMin) {
-          // Checkout before or at 08:00 on Day 2
-          const day2MorningOt = this.calculateMorningOvernightOtMinutes(outMin);
-          overnightOtMinutes = day1EveningOt + day2MorningOt;
-          day2RegularMinutes = 0;
-          day2OtMinutes = 0;
-        } else {
-          // Worked into Day 2 morning / afternoon (past 08:00)
-          const fullDay2MorningOt = this.calculateMorningOvernightOtMinutes(day2StartMin); // 7 hours (00:00 to 07:00)
-          overnightOtMinutes = day1EveningOt + fullDay2MorningOt; // e.g. 6h + 7h = 13h
+        // Intermediate full days (00:00–24:00)
+        for (let i = 1; i < dates.length - 1; i++) {
+          const midDate = dates[i];
+          const midObj = new Date(midDate + 'T00:00:00');
+          const isMidSat = midObj.getDay() === 6;
+          const isMidSun = midObj.getDay() === 0;
+          const isMidHol = this.holidaySvc.isHoliday(midDate);
+          const midStartMin = this.toMinutes(WORK_START); // 08:00
+          const midEndMin = this.toMinutes(isMidSat ? SATURDAY_END : WORK_END);
+          const midRegularWorkMin = isMidSat ? (5 * 60) : (8 * 60);
 
-          if (isDay2Sun || isDay2Hol) {
-            // Day 2 is Sunday or Holiday -> all hours worked are OT
-            day2OtMinutes = this.calculateEveningOtMinutes(day2StartMin, outMin);
-            day2RegularMinutes = 0;
+          // Morning overnight OT (00:00–07:00; 07:00–08:00 excluded)
+          overnightOtMinutes += this.calculateMorningOvernightOtMinutes(midStartMin);
+
+          if (isMidSun || isMidHol) {
+            // Entire day is OT (excluding 21:00–22:00)
+            overnightOtMinutes += this.calculateEveningOtMinutes(midStartMin, 24 * 60);
           } else {
-            // Day 2 is standard working day
-            if (outMin >= day2EndMin) {
-              // Rule 4: Stayed until Day 2 threshold or after -> 2nd full working day + OT after threshold
-              day2RegularMinutes = day2RegularWorkMin;
-              // Rule 9: Evening OT after threshold (e.g. 17:00) excludes 21:00–22:00
-              day2OtMinutes = this.calculateEveningOtMinutes(day2EndMin, outMin);
-            } else {
-              // Rule 4: Left before 5 PM (or before 1 PM if Sat):
-              // "second day full days is lost but hours is only show on OT"
-              day2RegularMinutes = 0;
-              day2OtMinutes = Math.max(0, outMin - day2StartMin);
-            }
+            regularMinutesTotal += midRegularWorkMin;
+            // Evening OT after standard threshold (excluding 21:00–22:00)
+            overnightOtMinutes += this.calculateEveningOtMinutes(midEndMin, 24 * 60);
           }
         }
 
-        otMinutes = overnightOtMinutes + day2OtMinutes;
-        totalWorked = day1RegularMinutes + overnightOtMinutes + day2RegularMinutes + day2OtMinutes;
+        // Final checkout day
+        const lastObj = new Date(lastDate + 'T00:00:00');
+        const isLastSat = lastObj.getDay() === 6;
+        const isLastSun = lastObj.getDay() === 0;
+        const isLastHol = this.holidaySvc.isHoliday(lastDate);
+        const lastStartMin = this.toMinutes(WORK_START); // 08:00
+        const lastEndMin = this.toMinutes(isLastSat ? SATURDAY_END : WORK_END);
+        const lastRegularWorkMin = isLastSat ? (5 * 60) : (8 * 60);
+
+        if (outMin <= lastStartMin) {
+          // Checkout before or at 08:00 on final day
+          overnightOtMinutes += this.calculateMorningOvernightOtMinutes(outMin);
+          lastDayOtMinutes = 0;
+        } else {
+          // Worked past 08:00 on final day
+          overnightOtMinutes += this.calculateMorningOvernightOtMinutes(lastStartMin); // 7 hours (00:00 to 07:00)
+
+          if (isLastSun || isLastHol) {
+            // Final day is Sunday or Holiday -> all hours worked are OT
+            lastDayOtMinutes = this.calculateEveningOtMinutes(lastStartMin, outMin);
+          } else if (outMin >= lastEndMin) {
+            // Stayed until final day threshold or after -> full working day + OT after threshold
+            regularMinutesTotal += lastRegularWorkMin;
+            lastDayOtMinutes = this.calculateEveningOtMinutes(lastEndMin, outMin);
+          } else {
+            // Left before 5 PM (or before 1 PM if Sat) on final day:
+            // ONLY final day's full day is lost; hours worked show as OT
+            lastDayOtMinutes = Math.max(0, outMin - lastStartMin);
+          }
+        }
+
+        otMinutes = overnightOtMinutes + lastDayOtMinutes;
+        totalWorked = regularMinutesTotal + otMinutes;
       } else {
         // Single day marked as 24h
         const endMin = dayType === 'saturday' ? this.toMinutes(SATURDAY_END) : this.toMinutes(WORK_END);
@@ -376,6 +456,10 @@ export class AttendanceService {
         otMinutes = this.calculateEveningOtMinutes(endMin, outMin);
         if (outMin < endMin) {
           totalWorked = Math.min(totalWorked, 5 * 60);
+        } else if (record.isLate) {
+          // Late arrival on Saturday: count only actual worked time (minus 21:00-22:00 break if crossed)
+          const actualBeforeEnd = Math.max(0, endMin - this.toMinutes(calcCheckIn));
+          totalWorked = actualBeforeEnd + otMinutes;
         } else {
           totalWorked = (5 * 60) + otMinutes;
         }
@@ -404,11 +488,25 @@ export class AttendanceService {
     let day1Eligible = !day1IsLate;
     let day1Reason = day1IsLate ? 'Late Arrival' : 'Completed';
 
-    if (isSundayOrHoliday) {
-      // Rule 3: Sunday / Holiday is OT only, does NOT earn a bonus day or regular working day
+    if (isPublicHoliday) {
+      // Public Holiday is OT only, does NOT earn a bonus day
       day1Eligible = false;
-      day1Reason = dayType === 'sunday' ? 'Sunday Work (OT only)' : 'Holiday Work (OT only)';
-      record.actualStatus = dayType === 'sunday' ? 'Sunday Work' : 'Holiday Work';
+      day1Reason = 'Holiday Work (OT only)';
+      record.actualStatus = 'Holiday Work';
+    } else if (dayType === 'sunday') {
+      // Worked Sunday: OT always; Bonus only if arrived on/before 08:00 and (single-day: left on/after 17:00)
+      record.actualStatus = 'Sunday Work';
+      const sunOnTime = inMin <= startMin;
+      const sunCompleted = record.is24HourShift ? sunOnTime : (sunOnTime && outMin >= this.toMinutes(WORK_END));
+      if (sunCompleted) {
+        day1Eligible = true;
+        day1Reason = 'Sunday Work (OT + Bonus)';
+      } else {
+        day1Eligible = false;
+        day1Reason = !sunOnTime
+          ? 'Sunday Work (OT only - Arrived after 08:00 AM)'
+          : `Sunday Work (OT only - Left early at ${record.checkOut} before 17:00)`;
+      }
     } else if (!record.is24HourShift) {
       if (dayType === 'saturday') {
         // Rule 2 & 7: Saturday on or before 8:00 AM to 1:00 PM
@@ -455,40 +553,81 @@ export class AttendanceService {
     });
     if (day1Eligible) record.bonusDaysEarned++;
 
-    // Day 2 Logic (Overnight 24h Shift) (Rule 4)
-    if (record.is24HourShift && checkInDate !== checkOutDate) {
-      const outDateObj = new Date(checkOutDate + 'T00:00:00');
-      const isDay2Sat = outDateObj.getDay() === 6;
-      const isDay2Sun = outDateObj.getDay() === 0;
-      const isDay2Hol = this.holidaySvc.isHoliday(checkOutDate);
-      const threshold = isDay2Sat ? SATURDAY_END : WORK_END;
+    // Intermediate & Final Days Logic (Generic Multi-Day 24h Shift) (Rule 4)
+    if (record.is24HourShift && checkInDate < checkOutDate) {
+      const dates = this.getDatesBetween(checkInDate, checkOutDate);
+
+      // All intermediate days (e.g. Day 2 in a 3-day shift, Day 2..N-1 in any multi-day shift)
+      for (let i = 1; i < dates.length - 1; i++) {
+        const midDate = dates[i];
+        const midObj = new Date(midDate + 'T00:00:00');
+        const isMidSun = midObj.getDay() === 0;
+        const isMidHol = this.holidaySvc.isHoliday(midDate);
+
+        if (isMidHol) {
+          record.bonusDetails.push({
+            date: midDate,
+            isEligible: false,
+            reason: 'Holiday Work (OT only)'
+          });
+        } else if (isMidSun) {
+          record.bonusDetails.push({
+            date: midDate,
+            isEligible: true,
+            reason: 'Sunday Work (OT + Bonus)'
+          });
+          record.bonusDaysEarned++;
+        } else {
+          record.bonusDetails.push({
+            date: midDate,
+            isEligible: true,
+            reason: 'Completed'
+          });
+          record.bonusDaysEarned++;
+        }
+      }
+
+      // Final checkout day
+      const lastDate = dates[dates.length - 1];
+      const outDateObj = new Date(lastDate + 'T00:00:00');
+      const isLastSat = outDateObj.getDay() === 6;
+      const isLastSun = outDateObj.getDay() === 0;
+      const isLastHol = this.holidaySvc.isHoliday(lastDate);
+      const threshold = isLastSat ? SATURDAY_END : WORK_END;
       const thresholdMin = this.toMinutes(threshold);
 
-      let day2Eligible = false;
-      let day2Reason = '';
+      let lastDayEligible = false;
+      let lastDayReason = '';
 
-      if (isDay2Sun || isDay2Hol) {
-        day2Eligible = false;
-        day2Reason = isDay2Sun ? 'Sunday Work (OT only)' : 'Holiday Work (OT only)';
+      if (isLastHol) {
+        lastDayEligible = false;
+        lastDayReason = 'Holiday Work (OT only)';
       } else if (outMin >= thresholdMin) {
-        day2Eligible = true;
-        day2Reason = 'Completed';
+        lastDayEligible = true;
+        lastDayReason = isLastSun ? 'Sunday Work (OT + Bonus)' : 'Completed';
+      } else if (isLastSun) {
+        lastDayEligible = false;
+        lastDayReason = `Sunday Work (OT only - Left early at ${record.checkOut} before ${threshold})`;
+        lastDayEligible = true;
+        lastDayReason = 'Completed';
       } else {
-        // Rule 4: Leaves before 5:00 PM on Day 2 (or before 1:00 PM if Sat):
-        // Second day full day is lost, hours only show on OT!
-        day2Eligible = false;
-        day2Reason = `Left early at ${record.checkOut} (Before ${threshold} - Day 2 full day lost, OT only)`;
+        // Left before 5:00 PM on final day (or before 1:00 PM if Sat):
+        // ONLY final day's full day is lost, hours only show on OT!
+        lastDayEligible = false;
+        lastDayReason = `Left early at ${record.checkOut} (Before ${threshold} - Final day full day lost, OT only)`;
       }
 
       record.bonusDetails.push({
-        date: checkOutDate,
-        isEligible: day2Eligible,
-        reason: day2Reason
+        date: lastDate,
+        isEligible: lastDayEligible,
+        reason: lastDayReason
       });
 
-      if (day2Eligible) {
+      if (lastDayEligible) {
         record.bonusDaysEarned++;
       }
+
+      record.lostFullDay = record.bonusDaysEarned === 0;
     }
 
     record.lostBonus = record.bonusDaysEarned === 0;

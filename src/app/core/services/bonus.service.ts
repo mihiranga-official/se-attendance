@@ -40,9 +40,23 @@ export class BonusService {
     const endStr = this.formatDate(endDate);
 
     let presentDays = 0;
+    const overnightEnds = new Set<string>();
+    for (const r of Object.values(allRecords)) {
+      if (r && r.checkOutDate && r.checkOutDate > r.date && r.checkOut) {
+        overnightEnds.add(r.checkOutDate);
+      }
+    }
+
     for (const rec of Object.values(allRecords)) {
-      if (rec.date < startStr || rec.date > endStr) continue;
-      presentDays += this.attendanceSvc.getFullDaysEarned(rec);
+      if (!rec || !rec.date || rec.date < startStr || rec.date > endStr) continue;
+      const copy: AttendanceRecord = { ...rec };
+      if (copy.checkIn && overnightEnds.has(copy.date)) {
+        copy.isPostOvernightShift = true;
+      }
+      if (copy.checkIn) {
+        this.attendanceSvc.calculateHoursAndStatus(copy);
+      }
+      presentDays += this.attendanceSvc.getFullDaysEarned(copy);
     }
 
     // Tiered bonus calculation

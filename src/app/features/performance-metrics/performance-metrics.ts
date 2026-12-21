@@ -184,8 +184,11 @@ export class PerformanceMetricsComponent implements OnInit {
       // 7. Bonus Eligible Days
       const coveredDays = new Set<string>();
       sortedRecent.forEach(r => {
-        if (r.is24HourShift && r.checkInDate && r.checkOutDate && r.checkInDate !== r.checkOutDate) {
-          coveredDays.add(r.checkOutDate);
+        if (r.checkInDate && r.checkOutDate && r.checkInDate < r.checkOutDate) {
+          const spanDates = this.attendanceSvc.getDatesBetween(r.checkInDate, r.checkOutDate);
+          for (let i = 1; i < spanDates.length; i++) {
+            coveredDays.add(spanDates[i]);
+          }
         }
       });
 
@@ -199,7 +202,7 @@ export class PerformanceMetricsComponent implements OnInit {
           .filter(item => item.isPresent && !coveredDays.has(item.r.date) && item.bonuses > 0)
           .map(item => ({
             date: item.r.date,
-            info: item.bonuses === 2 ? '+2 Bonus Days' : '+1 Bonus Day'
+            info: item.bonuses > 1 ? `+${item.bonuses} Bonus Days` : '+1 Bonus Day'
           }))
       );
 
@@ -207,17 +210,27 @@ export class PerformanceMetricsComponent implements OnInit {
       this.bonusLostList.set(
         sortedRecent
           .map(r => {
-            const is24hMulti = r.is24HourShift && r.checkInDate !== r.checkOutDate;
-            const targetDays = is24hMulti ? 2 : 1;
+            const is24hMulti = !!(r.checkInDate && r.checkOutDate && r.checkInDate < r.checkOutDate);
+            let targetDays = 1;
+            if (is24hMulti) {
+              if (r.bonusDetails && r.bonusDetails.length > 0) {
+                targetDays = r.bonusDetails.filter(b =>
+                  !b.reason?.includes('Holiday Work')
+                ).length;
+              } else {
+                const spanDates = this.attendanceSvc.getDatesBetween(r.checkInDate!, r.checkOutDate!);
+                targetDays = spanDates.length;
+              }
+            }
             const bonuses = r.bonusDaysEarned ?? (r.lostBonus ? 0 : 1);
-            const lost = targetDays - bonuses;
+            const lost = Math.max(0, targetDays - bonuses);
             const isPresent = r.status === 'present' || r.checkIn;
             return { r, lost, isPresent };
           })
           .filter(item => item.isPresent && !coveredDays.has(item.r.date) && item.lost > 0)
           .map(item => ({
             date: item.r.date,
-            info: item.r.notes || (item.lost === 2 ? 'Lost 2 Bonus Days' : 'Lost 1 Bonus Day')
+            info: item.r.notes || (item.lost > 1 ? `Lost ${item.lost} Bonus Days` : 'Lost 1 Bonus Day')
           }))
       );
 

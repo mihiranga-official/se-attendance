@@ -131,7 +131,7 @@ export class AttendanceComponent implements OnInit {
     let totalOt = 0;
     recs.forEach(r => {
       totalOt += r.otHours ?? 0;
-      attended += this.attendanceSvc.getAttendedDaysEarned(r);
+      attended += this.attendanceSvc.getFullDaysEarned(r);
     });
 
     let totalLeave = 0;

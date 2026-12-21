@@ -39,8 +39,11 @@ export class SummaryService {
     const coveredDays = new Set<string>();
     records.forEach(r => {
       totalOTHours += r.otHours ?? 0;
-      if (r.is24HourShift && r.checkInDate && r.checkOutDate && r.checkInDate !== r.checkOutDate) {
-        coveredDays.add(r.checkOutDate);
+      if (r.checkInDate && r.checkOutDate && r.checkInDate < r.checkOutDate) {
+        const spanDates = this.attendanceService.getDatesBetween(r.checkInDate, r.checkOutDate);
+        for (let i = 1; i < spanDates.length; i++) {
+          coveredDays.add(spanDates[i]);
+        }
       }
     });
 
@@ -101,8 +104,8 @@ export class SummaryService {
           absentDays++;
         }
       } else if (rec?.status === 'present' || rec?.status === 'Saturday Covered' || rec?.checkIn) {
-        const attendedDaysEarned = this.attendanceService.getAttendedDaysEarned(rec);
-        presentDays += attendedDaysEarned;
+        const fullDaysEarned = this.attendanceService.getFullDaysEarned(rec);
+        presentDays += fullDaysEarned;
         
         if (rec?.isLate) {
           lateDays++;
@@ -113,10 +116,19 @@ export class SummaryService {
         }
         
         // Bonus calculation (strict full-day on-time criteria)
-        const is24h = !!(rec?.is24HourShift && rec?.checkInDate && rec?.checkOutDate && rec?.checkInDate !== rec?.checkOutDate);
-        const targetDays = is24h ? 2 : 1;
-        const fullDays = this.attendanceService.getFullDaysEarned(rec);
-        const bonuses = rec?.bonusDaysEarned ?? fullDays;
+        const is24h = !!(rec?.checkInDate && rec?.checkOutDate && rec?.checkInDate < rec?.checkOutDate);
+        let targetDays = 1;
+        if (is24h) {
+          if (rec?.bonusDetails && rec.bonusDetails.length > 0) {
+            targetDays = rec.bonusDetails.filter(b =>
+              !b.reason?.includes('Holiday Work')
+            ).length;
+          } else {
+            const spanDates = this.attendanceService.getDatesBetween(rec.checkInDate!, rec.checkOutDate!);
+            targetDays = spanDates.length;
+          }
+        }
+        const bonuses = rec?.bonusDaysEarned ?? fullDaysEarned;
         
         bonusEligibleDays += bonuses;
         bonusLostDays += Math.max(0, targetDays - bonuses);
@@ -135,12 +147,31 @@ export class SummaryService {
       }
     }
 
-    // Count extra days (worked Sundays)
+    // Count extra days (worked Sundays) & include worked Sunday bonus days
     const allRecords = records;
     for (const rec of allRecords) {
-      const isSunday = new Date(rec.date + 'T00:00:00').getDay() === 0;
-      if (isSunday && (rec.status === 'present' || rec.checkIn)) {
-        extraDays++;
+      if (!(rec.status === 'present' || rec.checkIn)) continue;
+      const isMultiSpan = !!(rec.checkInDate && rec.checkOutDate && rec.checkInDate < rec.checkOutDate);
+      if (isMultiSpan) {
+        const spanDates = this.attendanceService.getDatesBetween(rec.checkInDate!, rec.checkOutDate!);
+        for (const d of spanDates) {
+          if (new Date(d + 'T00:00:00').getDay() === 0) {
+            extraDays++;
+          }
+        }
+        // If multi-day shift started on a Sunday (not in workingDays loop), count its bonus/present days
+        if (new Date(rec.date + 'T00:00:00').getDay() === 0) {
+          const sunSpanBonus = this.attendanceService.getFullDaysEarned(rec);
+          bonusEligibleDays += sunSpanBonus;
+          presentDays += sunSpanBonus;
+        }
+      } else {
+        const isSunday = new Date(rec.date + 'T00:00:00').getDay() === 0;
+        if (isSunday) {
+          extraDays++;
+          const sunBonus = this.attendanceService.getFullDaysEarned(rec);
+          bonusEligibleDays += sunBonus;
+        }
       }
     }
 
@@ -238,10 +269,13 @@ export class SummaryService {
         lateDays++;
         totalLateMinutes += r.lateMinutes ?? 0;
       }
-      if (r.is24HourShift) {
+      if (r.is24HourShift || (r.checkInDate && r.checkOutDate && r.checkInDate < r.checkOutDate)) {
         twentyFourHourShifts++;
-        if (r.checkInDate && r.checkOutDate && r.checkInDate !== r.checkOutDate) {
-          coveredDays.add(r.checkOutDate);
+        if (r.checkInDate && r.checkOutDate && r.checkInDate < r.checkOutDate) {
+          const spanDates = this.attendanceService.getDatesBetween(r.checkInDate, r.checkOutDate);
+          for (let i = 1; i < spanDates.length; i++) {
+            coveredDays.add(spanDates[i]);
+          }
         }
       }
 
@@ -249,11 +283,21 @@ export class SummaryService {
       const isAttended = r.status === 'present' || r.status === 'Saturday Covered' || !!r.checkIn;
 
       if (isAttended) {
-        if (recDay === 0) totalSundayWorkedDays++;
-        if (recDay === 6) totalSaturdayWorkedDays++;
+        const is24hSpan = !!(r.checkInDate && r.checkOutDate && r.checkInDate < r.checkOutDate);
+        if (is24hSpan) {
+          const spanDates = this.attendanceService.getDatesBetween(r.checkInDate!, r.checkOutDate!);
+          for (const d of spanDates) {
+            const dow = new Date(d + 'T00:00:00').getDay();
+            if (dow === 0) totalSundayWorkedDays++;
+            if (dow === 6) totalSaturdayWorkedDays++;
+          }
+        } else {
+          if (recDay === 0) totalSundayWorkedDays++;
+          if (recDay === 6) totalSaturdayWorkedDays++;
+        }
 
-        // Calculate attended days count using standard attended days rule
-        attendedDays += this.attendanceService.getAttendedDaysEarned(r);
+        // Calculate attended days using strict full/bonus day rules (matches Dashboard & Bonus)
+        attendedDays += this.attendanceService.getFullDaysEarned(r);
       }
     });
 

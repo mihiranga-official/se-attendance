@@ -254,12 +254,26 @@ export class AnnualProjectionService {
 
     if (recordsSnap.exists()) {
       const recordsMap = recordsSnap.val() as Record<string, AttendanceRecord>;
-      const relevantRecords = Object.values(recordsMap).filter(r => 
-        r.date >= effectiveStart && r.date <= effectiveAsOf
+      const overnightEnds = new Set<string>();
+      for (const r of Object.values(recordsMap)) {
+        if (r && r.checkOutDate && r.checkOutDate > r.date && r.checkOut) {
+          overnightEnds.add(r.checkOutDate);
+        }
+      }
+
+      const relevantRecords = Object.values(recordsMap).filter(r =>
+        r && r.date >= effectiveStart && r.date <= effectiveAsOf
       );
 
       for (const rec of relevantRecords) {
-        actualDaysLogged += this.attendanceSvc.getFullDaysEarned(rec);
+        const copy: AttendanceRecord = { ...rec };
+        if (copy.checkIn && overnightEnds.has(copy.date)) {
+          copy.isPostOvernightShift = true;
+        }
+        if (copy.checkIn) {
+          this.attendanceSvc.calculateHoursAndStatus(copy);
+        }
+        actualDaysLogged += this.attendanceSvc.getFullDaysEarned(copy);
       }
     }
 
