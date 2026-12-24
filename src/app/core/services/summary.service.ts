@@ -120,9 +120,7 @@ export class SummaryService {
         let targetDays = 1;
         if (is24h) {
           if (rec?.bonusDetails && rec.bonusDetails.length > 0) {
-            targetDays = rec.bonusDetails.filter(b =>
-              !b.reason?.includes('Holiday Work')
-            ).length;
+            targetDays = rec.bonusDetails.length;
           } else {
             const spanDates = this.attendanceService.getDatesBetween(rec.checkInDate!, rec.checkOutDate!);
             targetDays = spanDates.length;
@@ -147,7 +145,8 @@ export class SummaryService {
       }
     }
 
-    // Count extra days (worked Sundays) & include worked Sunday bonus days
+    // Count extra days (worked Sundays) & include worked Sunday / Holiday bonus days (not in workingDays loop)
+    const workingDaySet = new Set(workingDays);
     const allRecords = records;
     for (const rec of allRecords) {
       if (!(rec.status === 'present' || rec.checkIn)) continue;
@@ -159,18 +158,22 @@ export class SummaryService {
             extraDays++;
           }
         }
-        // If multi-day shift started on a Sunday (not in workingDays loop), count its bonus/present days
-        if (new Date(rec.date + 'T00:00:00').getDay() === 0) {
-          const sunSpanBonus = this.attendanceService.getFullDaysEarned(rec);
-          bonusEligibleDays += sunSpanBonus;
-          presentDays += sunSpanBonus;
+        // If multi-day shift started on a Sunday or Holiday (not in workingDays loop), count its bonus/present days
+        if (!workingDaySet.has(rec.date)) {
+          const spanBonus = this.attendanceService.getFullDaysEarned(rec);
+          bonusEligibleDays += spanBonus;
+          presentDays += spanBonus;
         }
       } else {
         const isSunday = new Date(rec.date + 'T00:00:00').getDay() === 0;
         if (isSunday) {
           extraDays++;
-          const sunBonus = this.attendanceService.getFullDaysEarned(rec);
-          bonusEligibleDays += sunBonus;
+        }
+        // Single-day Sunday or Public Holiday (not in workingDays loop)
+        if (!workingDaySet.has(rec.date)) {
+          const offDayBonus = this.attendanceService.getFullDaysEarned(rec);
+          bonusEligibleDays += offDayBonus;
+          presentDays += offDayBonus;
         }
       }
     }

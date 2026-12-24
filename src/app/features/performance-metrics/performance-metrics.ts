@@ -214,9 +214,7 @@ export class PerformanceMetricsComponent implements OnInit {
             let targetDays = 1;
             if (is24hMulti) {
               if (r.bonusDetails && r.bonusDetails.length > 0) {
-                targetDays = r.bonusDetails.filter(b =>
-                  !b.reason?.includes('Holiday Work')
-                ).length;
+                targetDays = r.bonusDetails.length;
               } else {
                 const spanDates = this.attendanceSvc.getDatesBetween(r.checkInDate!, r.checkOutDate!);
                 targetDays = spanDates.length;

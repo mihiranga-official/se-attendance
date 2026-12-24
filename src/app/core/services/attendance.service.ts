@@ -206,12 +206,10 @@ export class AttendanceService {
     const is24h = !!(record.checkInDate && record.checkOutDate && record.checkInDate < record.checkOutDate);
 
     if (!is24h) {
-      // Public Holidays are excluded from bonus/full working days
-      if (isDay1Holiday) return 0;
       if (!record.checkOut) return 0;
 
-      // Worked Sundays count toward bonus ONLY if arrived on/before 08:00 and left on/after 17:00
-      if (isDay1Sunday) {
+      // Worked Sundays & Holidays count toward bonus ONLY if arrived on/before 08:00 and left on/after 17:00
+      if (isDay1Sunday || isDay1Holiday) {
         return day1OnTime && this.toMinutes(record.checkOut) >= this.toMinutes(WORK_END) ? 1 : 0;
       }
 
@@ -230,18 +228,14 @@ export class AttendanceService {
       const dates = this.getDatesBetween(record.checkInDate!, record.checkOutDate!);
       let daysEarned = 0;
 
-      // First day: Earns 1 full day if not a Holiday and arrived on time (<= 08:00)
-      if (!isDay1Holiday && day1OnTime) {
+      // First day: Earns 1 full day if arrived on time (<= 08:00) — includes Sundays & Holidays
+      if (day1OnTime) {
         daysEarned += 1;
       }
 
-      // All intermediate days: each non-Holiday day (including Sunday) earns 1 full day
+      // All intermediate days: each full day in between earns 1 full day (includes Sundays & Holidays)
       for (let i = 1; i < dates.length - 1; i++) {
-        const midDate = dates[i];
-        const isMidHoliday = this.holidaySvc.isHoliday(midDate);
-        if (!isMidHoliday) {
-          daysEarned += 1;
-        }
+        daysEarned += 1;
       }
 
       // Final checkout day:
@@ -249,21 +243,16 @@ export class AttendanceService {
         const lastDate = dates[dates.length - 1];
         const outDateObj = new Date(lastDate + 'T00:00:00');
         const lastDayOfWeek = outDateObj.getDay();
-        const isLastSunday = lastDayOfWeek === 0;
         const isLastHoliday = this.holidaySvc.isHoliday(lastDate);
 
-        // Final day must not be a Public Holiday
-        if (!isLastHoliday) {
-          const outMin = this.toMinutes(record.checkOut);
-          const lastThresholdMin = lastDayOfWeek === 6
-            ? this.toMinutes(SATURDAY_END)
-            : this.toMinutes(WORK_END);
+        const outMin = this.toMinutes(record.checkOut);
+        const lastThresholdMin = (!isLastHoliday && lastDayOfWeek === 6)
+          ? this.toMinutes(SATURDAY_END)
+          : this.toMinutes(WORK_END);
 
-          // Final day only earns a full working day IF staying until 17:00 (or 13:00 on Sat) or after!
-          // (Applies to Weekdays, Sundays, and Saturdays)
-          if (outMin >= lastThresholdMin) {
-            daysEarned += 1;
-          }
+        // Final day earns 1 full day IF staying until 17:00 (or 13:00 on non-holiday Sat) or after!
+        if (outMin >= lastThresholdMin) {
+          daysEarned += 1;
         }
       }
 
@@ -299,7 +288,7 @@ export class AttendanceService {
     } else {
       record.isLate = false;
       record.lateMinutes = 0;
-      record.lostBonus = isPublicHoliday; // Holidays do not earn bonus days; worked Sundays do
+      record.lostBonus = false; // Sundays & Holidays earn bonus if worked 08:00–17:00
       record.lostFullDay = false;
       record.isSaturdayViolation = false;
     }
@@ -489,15 +478,24 @@ export class AttendanceService {
     let day1Reason = day1IsLate ? 'Late Arrival' : 'Completed';
 
     if (isPublicHoliday) {
-      // Public Holiday is OT only, does NOT earn a bonus day
-      day1Eligible = false;
-      day1Reason = 'Holiday Work (OT only)';
+      // Worked Public Holiday: OT always; Bonus if arrived on/before 08:00 and (single-day: left on/after 17:00)
       record.actualStatus = 'Holiday Work';
+      const holOnTime = inMin <= startMin;
+      const holCompleted = isMultiDay ? holOnTime : (holOnTime && outMin >= this.toMinutes(WORK_END));
+      if (holCompleted) {
+        day1Eligible = true;
+        day1Reason = 'Holiday Work (OT + Bonus)';
+      } else {
+        day1Eligible = false;
+        day1Reason = !holOnTime
+          ? 'Holiday Work (OT only - Arrived after 08:00 AM)'
+          : `Holiday Work (OT only - Left early at ${record.checkOut} before 17:00)`;
+      }
     } else if (dayType === 'sunday') {
       // Worked Sunday: OT always; Bonus only if arrived on/before 08:00 and (single-day: left on/after 17:00)
       record.actualStatus = 'Sunday Work';
       const sunOnTime = inMin <= startMin;
-      const sunCompleted = record.is24HourShift ? sunOnTime : (sunOnTime && outMin >= this.toMinutes(WORK_END));
+      const sunCompleted = isMultiDay ? sunOnTime : (sunOnTime && outMin >= this.toMinutes(WORK_END));
       if (sunCompleted) {
         day1Eligible = true;
         day1Reason = 'Sunday Work (OT + Bonus)';
@@ -567,9 +565,10 @@ export class AttendanceService {
         if (isMidHol) {
           record.bonusDetails.push({
             date: midDate,
-            isEligible: false,
-            reason: 'Holiday Work (OT only)'
+            isEligible: true,
+            reason: 'Holiday Work (OT + Bonus)'
           });
+          record.bonusDaysEarned++;
         } else if (isMidSun) {
           record.bonusDetails.push({
             date: midDate,
@@ -593,23 +592,23 @@ export class AttendanceService {
       const isLastSat = outDateObj.getDay() === 6;
       const isLastSun = outDateObj.getDay() === 0;
       const isLastHol = this.holidaySvc.isHoliday(lastDate);
-      const threshold = isLastSat ? SATURDAY_END : WORK_END;
+      const threshold = (!isLastHol && isLastSat) ? SATURDAY_END : WORK_END;
       const thresholdMin = this.toMinutes(threshold);
 
       let lastDayEligible = false;
       let lastDayReason = '';
 
-      if (isLastHol) {
-        lastDayEligible = false;
-        lastDayReason = 'Holiday Work (OT only)';
-      } else if (outMin >= thresholdMin) {
+      if (outMin >= thresholdMin) {
         lastDayEligible = true;
-        lastDayReason = isLastSun ? 'Sunday Work (OT + Bonus)' : 'Completed';
+        lastDayReason = isLastHol
+          ? 'Holiday Work (OT + Bonus)'
+          : (isLastSun ? 'Sunday Work (OT + Bonus)' : 'Completed');
+      } else if (isLastHol) {
+        lastDayEligible = false;
+        lastDayReason = `Holiday Work (OT only - Left early at ${record.checkOut} before ${threshold})`;
       } else if (isLastSun) {
         lastDayEligible = false;
         lastDayReason = `Sunday Work (OT only - Left early at ${record.checkOut} before ${threshold})`;
-        lastDayEligible = true;
-        lastDayReason = 'Completed';
       } else {
         // Left before 5:00 PM on final day (or before 1:00 PM if Sat):
         // ONLY final day's full day is lost, hours only show on OT!
