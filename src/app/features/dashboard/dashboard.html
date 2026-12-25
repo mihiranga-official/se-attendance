@@ -133,10 +133,10 @@
           }
         </div>
       </div>
-      <div class="hero-right" style="display: flex; flex-direction: column; align-items: flex-end; justify-content: center;">
-        <div class="hero-cards-row" style="display: flex; gap: 1rem; flex-wrap: wrap; justify-content: flex-end; width: auto; max-width: 100%;">
+      <div class="hero-right">
+        <div class="hero-cards-row">
           <!-- Daily Food Request Card: Displayed for every user so anyone can subscribe/unsubscribe -->
-          <div class="analytics-card" style="border-radius: 12px; padding: 1rem; width: 290px; min-width: 280px; box-shadow: 0 4px 12px rgba(0,0,0,0.2); border: 1px solid var(--border); background: var(--bg-card); margin: 0;">
+          <div class="analytics-card hero-mini-card">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem;">
               <div style="display: flex; align-items: center; gap: 8px;">
                 <span style="font-size: 1.25rem;">🍽️</span>
@@ -206,7 +206,7 @@
           </div>
 
           <!-- Leave Balances & Quota Card (Requirement 8) -->
-          <div class="analytics-card" style="border-radius: 12px; padding: 1rem; width: 300px; min-width: 290px; box-shadow: 0 4px 12px rgba(0,0,0,0.2); border: 1px solid var(--border); background: var(--bg-card); margin: 0;">
+          <div class="analytics-card hero-mini-card">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem;">
               <div style="display: flex; align-items: center; gap: 8px;">
                 <div class="card-icon" style="color: #6366f1;">
@@ -248,7 +248,7 @@
           </div>
 
           @if (hasLeavesAndOvertime) {
-          <div class="analytics-card" [class.success-card]="netOvertimeBalance >= 0" [class.warning-card]="netOvertimeBalance < 0" style="border-radius: 12px; padding: 1rem; width: 300px; min-width: 300px; box-shadow: 0 4px 12px rgba(0,0,0,0.2); border: 1px solid var(--border); background: var(--bg-card); margin: 0;">
+          <div class="analytics-card hero-mini-card" [class.success-card]="netOvertimeBalance >= 0" [class.warning-card]="netOvertimeBalance < 0">
             <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 0.5rem;">
               <div class="card-icon" [style.color]="netOvertimeBalance >= 0 ? '#10b981' : '#f59e0b'">
                 @if (netOvertimeBalance >= 0) {
@@ -289,7 +289,7 @@
           }
 
           <!-- Upcoming Events Card (Top Section) -->
-          <div class="analytics-card upcoming-events-top-card" style="border-radius: 12px; padding: 1rem; width: 300px; min-width: 300px; box-shadow: 0 4px 12px rgba(0,0,0,0.2); border: 1px solid var(--border); background: var(--bg-card); margin: 0;">
+          <div class="analytics-card hero-mini-card upcoming-events-top-card">
             <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 0.5rem;">
               <div class="card-icon" style="color: var(--primary);">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="20" height="20">

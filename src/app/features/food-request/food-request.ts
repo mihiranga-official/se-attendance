@@ -51,11 +51,35 @@ export class FoodRequestComponent implements OnInit, OnDestroy {
   foodRequests = signal<any[]>([]);
   filteredFoodRequests = computed(() => {
     const profile = this.auth.userProfile();
+    const currentUser = this.auth.currentUser();
     const userName = profile?.name ? profile.name.trim().toLowerCase() : '';
-    return this.foodRequests().filter((req: any) => 
-      req.name && req.name.trim().toLowerCase() === userName
-    );
+    const userUid = currentUser?.uid || '';
+    return this.foodRequests().filter((req: any) => {
+      const matchesRecipient = !!(req.name && userName && req.name.trim().toLowerCase() === userName);
+      const matchesOrderedByUid = !!(req.orderedByUid && userUid && req.orderedByUid === userUid);
+      const matchesOrderedByName = !!(req.orderedBy && userName && req.orderedBy.trim().toLowerCase() === userName);
+      return matchesRecipient || matchesOrderedByUid || matchesOrderedByName;
+    });
   });
+
+  isOrderedForOther(req: any): boolean {
+    if (!req) return false;
+    const profile = this.auth.userProfile();
+    const currentUser = this.auth.currentUser();
+    const userName = profile?.name ? profile.name.trim().toLowerCase() : '';
+    const reqName = req.name ? req.name.trim().toLowerCase() : '';
+    const orderedByMe =
+      (req.orderedByUid && currentUser?.uid && req.orderedByUid === currentUser.uid) ||
+      (req.orderedBy && userName && req.orderedBy.trim().toLowerCase() === userName);
+    return !!(orderedByMe && reqName && userName && reqName !== userName);
+  }
+
+  isOrderedByOther(req: any): boolean {
+    if (!req || !req.orderedBy) return false;
+    const reqName = req.name ? req.name.trim().toLowerCase() : '';
+    const orderedByName = req.orderedBy.trim().toLowerCase();
+    return !!(reqName && orderedByName && orderedByName !== reqName && !this.isOrderedForOther(req));
+  }
 
   // Division Options
   divisions = [
@@ -224,7 +248,10 @@ export class FoodRequestComponent implements OnInit, OnDestroy {
 
   get lastOrder(): any {
     const requests = this.filteredFoodRequests();
-    return requests.length > 0 ? requests[0] : null;
+    if (requests.length === 0) return null;
+    const userName = this.auth.userProfile()?.name?.trim().toLowerCase() || '';
+    const ownOrder = requests.find((r: any) => r.name && r.name.trim().toLowerCase() === userName);
+    return ownOrder || requests[0];
   }
 
   repeatOrder(req: any) {
@@ -273,10 +300,17 @@ export class FoodRequestComponent implements OnInit, OnDestroy {
     this.errorMsg.set('');
     this.successMsg.set('');
 
+    const currentUser = this.auth.currentUser();
+    const profile = this.auth.userProfile();
+    const orderedByName = profile?.name?.trim() || currentUser?.email || '';
+
     const payload = {
-      name: finalName,
+      name: finalName.trim(),
       division: this.division,
-      lunchCategory: this.lunchCategory
+      lunchCategory: this.lunchCategory,
+      orderedBy: orderedByName,
+      orderedByUid: currentUser?.uid || '',
+      isForFriend: this.isOrderForFriend
     };
 
     // Action A: Local Database Save via Internal API

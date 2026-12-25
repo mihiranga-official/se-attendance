@@ -935,7 +935,7 @@ export class AttendanceService {
     return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   }
 
-  saveFoodRequest(payload: { name: string; division: string; lunchCategory: string }): Observable<any> {
+  saveFoodRequest(payload: { name: string; division: string; lunchCategory: string; orderedBy?: string; orderedByUid?: string; isForFriend?: boolean }): Observable<any> {
     const id = `FR-${Date.now()}`;
     const now = new Date();
     const dateTime = now.toISOString();
@@ -954,12 +954,12 @@ export class AttendanceService {
     
     const formattedDateTime = `${month} ${day}, ${year}, ${hoursStr}:${minutes} ${ampm}`;
 
-    const newRequest = {
+    const newRequest = removeUndefined({
       id,
       dateTime,
       formattedDateTime,
       ...payload
-    };
+    });
     const savePromise = set(ref(database, `foodRequests/${id}`), newRequest)
       .then(() => {
         this.saveToLocalStorage(newRequest);

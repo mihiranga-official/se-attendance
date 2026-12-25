@@ -30,8 +30,64 @@
   align-items: center;
   position: relative;
   z-index: 1;
-  flex-wrap: wrap;
   gap: 2rem;
+}
+
+.hero-left {
+  flex: 0 1 auto;
+  min-width: 280px;
+}
+
+.hero-right {
+  flex: 1 1 520px;
+  min-width: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+}
+
+.hero-cards-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(230px, 1fr));
+  gap: 0.9rem;
+  width: 100%;
+  max-width: 720px;
+}
+
+.hero-mini-card {
+  border-radius: 12px;
+  padding: 0.95rem 1rem;
+  width: 100%;
+  min-width: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+@media (max-width: 1024px) {
+  .hero-content {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .hero-right {
+    flex: 1 1 auto;
+    justify-content: flex-start;
+  }
+
+  .hero-cards-row {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .hero-cards-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 .greeting-label {
